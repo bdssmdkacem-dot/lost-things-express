@@ -74,6 +74,7 @@ func _run() -> void:
 	await process_frame
 	bounds = _mesh_bounds()
 	center = bounds.get_center()
+	view_center = center
 	var distance := maxf(maxf(bounds.size.x, bounds.size.y) * 2.2, bounds.size.z * 2.2)
 	view_radius = distance
 	camera.near = 0.01
