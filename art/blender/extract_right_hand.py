@@ -32,13 +32,13 @@ for threshold in thresholds:
     for src in meshes:
         group_indices={g.index for g in src.vertex_groups if g.name in HAND_NAMES}
         if not group_indices: continue
+        weight_map={}
+        for vertex in src.data.vertices:
+            weight_map[vertex.index]=sum(m.weight for m in vertex.groups if m.group in group_indices)
         bm=bmesh.new(); bm.from_mesh(src.data)
         bm.verts.ensure_lookup_table(); bm.faces.ensure_lookup_table()
         def hand_weight(v):
-            total=0.0
-            for membership in v.groups:
-                if membership.group in group_indices: total += membership.weight
-            return total
+            return weight_map.get(v.index,0.0)
         keep=[]
         for face in bm.faces:
             weights=[hand_weight(v) for v in face.verts]
