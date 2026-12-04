@@ -1,0 +1,54 @@
+name: Extract Replacement Right Hand
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "art/blender/extract_right_hand.py"
+      - ".github/workflows/extract-replacement-right-hand.yml"
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+      - name: Download CC0 rigged base meshes
+        run: |
+          set -euo pipefail
+          mkdir -p replacement-sources extracted-hands
+          curl --fail --location --retry 4 "https://www.innerscene.com/api/library/male-base-mesh-3d-person-rigged-a-pose-380e6d89/download" -o replacement-sources/base-male.glb
+          curl --fail --location --retry 4 "https://www.innerscene.com/api/library/female-base-mesh-3d-person-rigged-a-pose-dba97ed5/download" -o replacement-sources/base-female.glb
+      - name: Extract threshold variants from both independent sources
+        run: |
+          set -euo pipefail
+          blender --background --python art/blender/extract_right_hand.py -- replacement-sources/base-male.glb extracted-hands/male
+          blender --background --python art/blender/extract_right_hand.py -- replacement-sources/base-female.glb extracted-hands/female
+          find extracted-hands -type f -maxdepth 3 -printf '%p %s bytes\n'
+      - name: Validate exported GLB containers and report
+        run: |
+          python3 - <<'PY'
+          import json, struct
+          from pathlib import Path
+          files=list(Path("extracted-hands").rglob("*.glb"))
+          if len(files) != 6: raise SystemExit(f"Expected six threshold variants, got {len(files)}")
+          for path in files:
+              data=path.read_bytes()
+              if data[:4] != b"glTF" or struct.unpack_from("<I",data,4)[0] != 2 or struct.unpack_from("<I",data,8)[0] != len(data):
+                  raise SystemExit(f"Invalid exported GLB: {path}")
+          reports=list(Path("extracted-hands").rglob("extraction-report.json"))
+          if len(reports)!=2: raise SystemExit("Missing male/female extraction reports")
+          for path in reports:
+              doc=json.loads(path.read_text())
+              if len(doc["thresholds"])!=3: raise SystemExit(f"Incomplete threshold report: {path}")
+          print("RIGHT_HAND_GLB_EXPORT_VALIDATION_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extracted-right-hand-candidates
+          path: extracted-hands/
+          if-no-files-found: error
