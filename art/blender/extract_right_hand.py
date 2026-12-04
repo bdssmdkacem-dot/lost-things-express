@@ -42,9 +42,13 @@ for threshold in thresholds:
         keep=[]
         for face in bm.faces:
             weights=[hand_weight(v) for v in face.verts]
-            # Retain surface only when the face is genuinely influenced by the
-            # right hand; threshold variants expose the cut/coverage trade-off.
-            if sum(weights)/len(weights) >= threshold and sum(1 for w in weights if w>=threshold*0.5)>=2:
+            # Preserve the continuous source surface around the hand-weight
+            # transition. The previous mean-weight rule discarded transition
+            # triangles one by one, creating thousands of tiny open boundaries.
+            # Keep a face when it has a meaningful hand-weighted vertex and
+            # enough aggregate influence; the wrist boundary is evaluated
+            # separately in the report instead of fragmenting the palm/fingers.
+            if max(weights, default=0.0) >= threshold and sum(weights)/len(weights) >= threshold*0.20:
                 keep.append(face)
         keep_set=set(keep)
         removed=[f for f in bm.faces if f not in keep_set]
