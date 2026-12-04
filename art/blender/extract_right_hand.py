@@ -13,27 +13,20 @@ HAND_NAMES=("wrist.R","finger1-1.R","finger1-2.R","finger1-3.R","metacarpal1.R",
 "finger3-1.R","finger3-2.R","finger3-3.R","metacarpal3.R",
 "finger4-1.R","finger4-2.R","finger4-3.R","metacarpal4.R",
 "finger5-1.R","finger5-2.R","finger5-3.R")
-bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=str(source))
-armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
-if len(armatures)!=1: raise RuntimeError(f"Expected one armature, found {len(armatures)}")
-arm=armatures[0]
-available={b.name for b in arm.data.bones}
-missing=[n for n in HAND_NAMES if n not in available]
-if missing: raise RuntimeError("Missing right-hand bones: "+", ".join(missing))
-meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
-if not meshes: raise RuntimeError("No source mesh objects")
-report={"source":source.name,"armature":arm.name,"thresholds":{},"bone_names":HAND_NAMES,"mesh_objects":[]}
+report={"source":source.name,"thresholds":{},"bone_names":HAND_NAMES,"mesh_objects":[]}
 for threshold in thresholds:
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in list(bpy.context.scene.objects):
-        if o.type=="MESH": bpy.data.objects.remove(o,do_unlink=True)
-    # Reimport cleanly for every threshold so geometry selection is independent.
-    if threshold != thresholds[0]:
-        bpy.ops.import_scene.gltf(filepath=str(source))
-        armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
-        arm=armatures[0]
+    # Reimport into a clean scene for every threshold so each candidate has
+    # exactly one source armature and no stale mesh/armature references.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=str(source))
+    armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
+    if len(armatures)!=1: raise RuntimeError(f"Expected one armature, found {len(armatures)}")
+    arm=armatures[0]
+    available={b.name for b in arm.data.bones}
+    missing=[n for n in HAND_NAMES if n not in available]
+    if missing: raise RuntimeError("Missing right-hand bones: "+", ".join(missing))
     meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
+    if not meshes: raise RuntimeError("No source mesh objects")
     variant_objects=[]
     variant_stats=[]
     for src in meshes:
@@ -53,7 +46,8 @@ for threshold in thresholds:
             # right hand; threshold variants expose the cut/coverage trade-off.
             if sum(weights)/len(weights) >= threshold and sum(1 for w in weights if w>=threshold*0.5)>=2:
                 keep.append(face)
-        removed=[f for f in bm.faces if f not in set(keep)]
+        keep_set=set(keep)
+        removed=[f for f in bm.faces if f not in keep_set]
         if removed: bmesh.ops.delete(bm,geom=removed,context="FACES")
         loose=[v for v in bm.verts if not v.link_faces]
         if loose: bmesh.ops.delete(bm,geom=loose,context="VERTS")
