@@ -85,6 +85,31 @@ func _run_capture() -> void:
 			str(mesh_instance.global_transform), str(mesh_instance.get_aabb())
 		])
 	print("HAND_CAMERA_DIAGNOSTIC: bounds=%s camera=%s looking_at=%s" % [str(bounds), str(camera.global_position), str(bounds.get_center())])
+	# Runtime proof: resolve imported Skin bind names against the actual Skeleton3D.
+	# Duplicate the resource so the diagnostic never mutates the imported source asset.
+	var rebound_skin := source_mesh_skin_duplicate(meshes[0] as MeshInstance3D)
+	if rebound_skin == null:
+		_fail("could not duplicate imported Skin")
+		return
+	var rebound_ok := true
+	for bind_index in range(rebound_skin.get_bind_count()):
+		var bind_name := rebound_skin.get_bind_name(bind_index)
+		var bone_index := skeleton_for_mesh(meshes[0] as MeshInstance3D).find_bone(bind_name)
+		if bone_index < 0:
+			print("HAND_SKIN_REBIND_MISSING_BONE: bind=%d name=%s" % [bind_index, bind_name])
+			rebound_ok = false
+			break
+		rebound_skin.set_bind_bone(bind_index, bone_index)
+	if not rebound_ok:
+		_fail("Skin bind name could not be resolved against Skeleton3D")
+		return
+	var rebound_mesh := meshes[0] as MeshInstance3D
+	rebound_mesh.skin = rebound_skin
+	print("HAND_SKIN_REBIND_RESULT: mapped=%d skeleton_bones=%d" % [rebound_skin.get_bind_count(), skeleton_for_mesh(rebound_mesh).get_bone_count()])
+	await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	if not await _save("rebound_skin_yaw_000.png"):
+		return
 	# Diagnostic only: duplicate the imported surface without skinning to isolate whether
 	# the blank render is caused by the imported mesh geometry or its Skin/Skeleton binding.
 	var source_mesh := meshes[0] as MeshInstance3D
@@ -195,3 +220,13 @@ func _save(filename: String) -> bool:
 func _fail(message: String) -> void:
 	push_error("HAND_ORIENTATION_CAPTURE_FAILED: " + message)
 	get_tree().quit(1)
+
+func source_mesh_skin_duplicate(mesh_instance: MeshInstance3D) -> Skin:
+	if mesh_instance == null or mesh_instance.skin == null:
+		return null
+	return mesh_instance.skin.duplicate() as Skin
+
+func skeleton_for_mesh(mesh_instance: MeshInstance3D) -> Skeleton3D:
+	if mesh_instance == null or mesh_instance.skeleton == NodePath():
+		return null
+	return mesh_instance.get_node_or_null(mesh_instance.skeleton) as Skeleton3D
