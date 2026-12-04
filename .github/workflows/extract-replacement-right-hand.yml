@@ -1,0 +1,102 @@
+name: Extract Replacement Right Hand
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "art/blender/extract_right_hand.py"
+      - "tests/capture_replacement_hand.gd"
+      - ".github/workflows/extract-replacement-right-hand.yml"
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender python3-numpy
+          blender --background --python-expr "import numpy; print('BLENDER_NUMPY_READY', numpy.__version__)"
+      - name: Download CC0 rigged base meshes
+        run: |
+          set -euo pipefail
+          mkdir -p replacement-sources extracted-hands
+          curl --fail --location --retry 4 "https://www.innerscene.com/api/library/male-base-mesh-3d-person-rigged-a-pose-380e6d89/download" -o replacement-sources/base-male.glb
+          curl --fail --location --retry 4 "https://www.innerscene.com/api/library/female-base-mesh-3d-person-rigged-a-pose-dba97ed5/download" -o replacement-sources/base-female.glb
+      - name: Extract threshold variants from both independent sources
+        run: |
+          set -euo pipefail
+          blender --background --python art/blender/extract_right_hand.py -- replacement-sources/base-male.glb extracted-hands/male
+          blender --background --python art/blender/extract_right_hand.py -- replacement-sources/base-female.glb extracted-hands/female
+          find extracted-hands -type f -maxdepth 3 -printf '%p %s bytes\n'
+      - name: Validate exported GLB containers and report
+        run: |
+          python3 - <<'PY'
+          import json, struct
+          from pathlib import Path
+          files=list(Path("extracted-hands").rglob("*.glb"))
+          if len(files) != 6: raise SystemExit(f"Expected six threshold variants, got {len(files)}")
+          for path in files:
+              data=path.read_bytes()
+              if data[:4] != b"glTF" or struct.unpack_from("<I",data,4)[0] != 2 or struct.unpack_from("<I",data,8)[0] != len(data):
+                  raise SystemExit(f"Invalid exported GLB: {path}")
+          reports=list(Path("extracted-hands").rglob("extraction-report.json"))
+          if len(reports)!=2: raise SystemExit("Missing male/female extraction reports")
+          for path in reports:
+              doc=json.loads(path.read_text())
+              if len(doc["thresholds"])!=3: raise SystemExit(f"Incomplete threshold report: {path}")
+          print("RIGHT_HAND_GLB_EXPORT_VALIDATION_PASS")
+          PY
+      - name: Install Godot 4.3 and software renderer
+        uses: chickensoft-games/setup-godot@v1
+        with:
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: false
+      - name: Install virtual display dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri libegl1
+      - name: Import and visually test every extracted candidate in Godot 4.3
+        id: godot_visual
+        shell: bash
+        run: |
+          set +e
+          mkdir -p assets/models/replacement-candidates build/replacement_hand
+          cp extracted-hands/*/*.glb assets/models/replacement-candidates/
+          godot --headless --editor --path . --quit --verbose > build/replacement_hand/import.log 2>&1
+          import_status=$?
+          failed=0
+          if [ "$import_status" -ne 0 ]; then
+            echo "GODOT_IMPORT_FAILED status=$import_status"
+            failed=1
+          fi
+          for asset in assets/models/replacement-candidates/*.glb; do
+            name="$(basename "$asset" .glb)"
+            out="res://build/replacement_hand/$name"
+            mkdir -p "build/replacement_hand/$name"
+            echo "Testing $asset"
+            xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 godot --path . --script tests/capture_replacement_hand.gd -- "res://$asset" "$out" > "build/replacement_hand/$name/run.log" 2>&1
+            status=$?
+            cat "build/replacement_hand/$name/run.log"
+            if [ "$status" -ne 0 ]; then
+              echo "GODOT_CANDIDATE_FAILED $name status=$status"
+              failed=1
+            fi
+          done
+          echo "$failed" > build/replacement_hand/status.txt
+          exit 0
+      - name: Upload extraction reports and Godot visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extracted-right-hand-candidates-and-godot-review
+          path: |
+            extracted-hands/
+            build/replacement_hand/
+          if-no-files-found: error
+      - name: Enforce Godot visual test results
+        if: always()
+        run: |
+          test -f build/replacement_hand/status.txt
+          test "$(cat build/replacement_hand/status.txt)" = "0"
