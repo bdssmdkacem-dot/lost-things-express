@@ -7,6 +7,7 @@ var skeleton: Skeleton3D
 var camera: Camera3D
 var view_center := Vector3.ZERO
 var view_radius := 1.0
+var neutral_bone_rotations: Array[Quaternion] = []
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -127,20 +128,22 @@ func _run() -> void:
 	neutral = capture_viewport.get_texture().get_image()
 
 	var finger_names := ["finger1", "finger2", "finger3", "finger4", "finger5"]
+	neutral_bone_rotations.clear()
+	for bone_index in range(skeleton.get_bone_count()):
+		neutral_bone_rotations.append(skeleton.get_bone_pose_rotation(bone_index))
 	for finger in range(5):
-		for bone_index in range(skeleton.get_bone_count()):
-			skeleton.set_bone_pose_rotation(bone_index, Quaternion.IDENTITY)
+		_restore_neutral_pose()
 		var found := 0
 		var pose_index := 0
 		var base_name: String = finger_names[finger]
 		var metacarpal := skeleton.find_bone("metacarpal%d.R" % (finger + 1))
 		if metacarpal >= 0:
-			skeleton.set_bone_pose_rotation(metacarpal, Quaternion(Vector3.RIGHT, deg_to_rad(10.0)))
+			skeleton.set_bone_pose_rotation(metacarpal, neutral_bone_rotations[metacarpal] * Quaternion(Vector3.RIGHT, deg_to_rad(8.0)))
 			found += 1
 		for joint in range(1, 4):
 			var bone := skeleton.find_bone("%s-%d.R" % [base_name, joint])
 			if bone >= 0:
-				skeleton.set_bone_pose_rotation(bone, Quaternion(Vector3.RIGHT, deg_to_rad(18.0 * joint)))
+				skeleton.set_bone_pose_rotation(bone, neutral_bone_rotations[bone] * Quaternion(Vector3.RIGHT, deg_to_rad(8.0 * joint)))
 				found += 1
 				pose_index = bone
 		if found < 3:
@@ -156,13 +159,16 @@ func _run() -> void:
 			return
 		if not await _save("finger_%d_bent.png" % (finger + 1)):
 			return
-		for bone_index in range(skeleton.get_bone_count()):
-			skeleton.set_bone_pose_rotation(bone_index, Quaternion.IDENTITY)
+		_restore_neutral_pose()
 		await process_frame
 		await RenderingServer.frame_post_draw
 
 	print("REPLACEMENT_HAND_GODOT_VISUAL_TEST_PASS: four orientations and five independent finger poses captured")
 	quit(0)
+
+func _restore_neutral_pose() -> void:
+	for bone_index in range(mini(skeleton.get_bone_count(), neutral_bone_rotations.size())):
+		skeleton.set_bone_pose_rotation(bone_index, neutral_bone_rotations[bone_index])
 
 func _mesh_bounds() -> AABB:
 	var found := false
