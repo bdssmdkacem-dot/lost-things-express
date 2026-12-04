@@ -1,6 +1,9 @@
 name: Inspect Replacement Hand Sources
 
 on:
+  push:
+    paths:
+      - ".github/workflows/inspect-replacement-hand-sources.yml"
   workflow_dispatch:
 
 permissions:
