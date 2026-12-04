@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "art/blender/extract_right_hand.py"
+      - "tests/capture_replacement_hand.gd"
       - ".github/workflows/extract-replacement-right-hand.yml"
 permissions:
   contents: read
