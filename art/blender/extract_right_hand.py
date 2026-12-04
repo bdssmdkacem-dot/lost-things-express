@@ -62,7 +62,7 @@ for threshold in thresholds:
             if mod.type!="ARMATURE": src.modifiers.remove(mod)
         src.name="RightHand_"+src.name
         variant_objects.append(src)
-        variant_stats.append({"object":src.name,"vertices":verts,"faces":faces,"materials":len(src.data.materials)})
+        boundary_edges=sum(1 for e in src.data.edges if len(e.vertices)==2 and any(len(p.vertices)==1 for p in []))\n        # Count open boundary edges from the extracted surface for later cut-quality review.\n        bm_check=bmesh.new(); bm_check.from_mesh(src.data)\n        boundary_edges=sum(1 for e in bm_check.edges if len(e.link_faces)==1)\n        bm_check.free()\n        variant_stats.append({"object":src.name,"vertices":verts,"faces":faces,"boundary_edges":boundary_edges,"materials":len(src.data.materials)})
     if not variant_objects: raise RuntimeError(f"No hand geometry extracted at threshold {threshold}")
     # Retain only one armature and all its joints for now. The export is isolated
     # geometrically; bone pruning is deferred until the imported result is proven.
