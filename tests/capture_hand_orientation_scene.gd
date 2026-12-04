@@ -87,14 +87,16 @@ func _run_capture() -> void:
 	print("HAND_CAMERA_DIAGNOSTIC: bounds=%s camera=%s looking_at=%s" % [str(bounds), str(camera.global_position), str(bounds.get_center())])
 	# Runtime proof: resolve imported Skin bind names against the actual Skeleton3D.
 	# Duplicate the resource so the diagnostic never mutates the imported source asset.
-	var rebound_skin := source_mesh_skin_duplicate(meshes[0] as MeshInstance3D)
-	if rebound_skin == null:
-		_fail("could not duplicate imported Skin")
+	var rebound_mesh := meshes[0] as MeshInstance3D
+	var rebound_skeleton := skeleton_for_mesh(rebound_mesh)
+	var rebound_skin := source_mesh_skin_duplicate(rebound_mesh)
+	if rebound_skin == null or rebound_skeleton == null:
+		_fail("could not resolve source Skin or Skeleton3D")
 		return
 	var rebound_ok := true
 	for bind_index in range(rebound_skin.get_bind_count()):
 		var bind_name := rebound_skin.get_bind_name(bind_index)
-		var bone_index := skeleton_for_mesh(meshes[0] as MeshInstance3D).find_bone(bind_name)
+		var bone_index := rebound_skeleton.find_bone(bind_name)
 		if bone_index < 0:
 			print("HAND_SKIN_REBIND_MISSING_BONE: bind=%d name=%s" % [bind_index, bind_name])
 			rebound_ok = false
@@ -103,9 +105,8 @@ func _run_capture() -> void:
 	if not rebound_ok:
 		_fail("Skin bind name could not be resolved against Skeleton3D")
 		return
-	var rebound_mesh := meshes[0] as MeshInstance3D
 	rebound_mesh.skin = rebound_skin
-	print("HAND_SKIN_REBIND_RESULT: mapped=%d skeleton_bones=%d" % [rebound_skin.get_bind_count(), skeleton_for_mesh(rebound_mesh).get_bone_count()])
+	print("HAND_SKIN_REBIND_RESULT: mapped=%d skeleton_bones=%d" % [rebound_skin.get_bind_count(), rebound_skeleton.get_bone_count()])
 	await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	if not await _save("rebound_skin_yaw_000.png"):
