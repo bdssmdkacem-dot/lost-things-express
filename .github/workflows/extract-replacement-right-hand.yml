@@ -48,8 +48,54 @@ jobs:
               if len(doc["thresholds"])!=3: raise SystemExit(f"Incomplete threshold report: {path}")
           print("RIGHT_HAND_GLB_EXPORT_VALIDATION_PASS")
           PY
-      - uses: actions/upload-artifact@v4
+      - name: Install Godot 4.3 and software renderer
+        uses: chickensoft-games/setup-godot@v1
         with:
-          name: extracted-right-hand-candidates
-          path: extracted-hands/
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: false
+      - name: Install virtual display dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri libegl1
+      - name: Import and visually test every extracted candidate in Godot 4.3
+        id: godot_visual
+        shell: bash
+        run: |
+          set +e
+          mkdir -p assets/models/replacement-candidates build/replacement_hand
+          cp extracted-hands/*/*.glb assets/models/replacement-candidates/
+          godot --headless --editor --path . --quit --verbose > build/replacement_hand/import.log 2>&1
+          import_status=$?
+          failed=0
+          if [ "$import_status" -ne 0 ]; then
+            echo "GODOT_IMPORT_FAILED status=$import_status"
+            failed=1
+          fi
+          for asset in assets/models/replacement-candidates/*.glb; do
+            name="$(basename "$asset" .glb)"
+            out="res://build/replacement_hand/$name"
+            mkdir -p "build/replacement_hand/$name"
+            echo "Testing $asset"
+            xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 godot --path . --script tests/capture_replacement_hand.gd -- "res://$asset" "$out" > "build/replacement_hand/$name/run.log" 2>&1
+            status=$?
+            cat "build/replacement_hand/$name/run.log"
+            if [ "$status" -ne 0 ]; then
+              echo "GODOT_CANDIDATE_FAILED $name status=$status"
+              failed=1
+            fi
+          done
+          echo "$failed" > build/replacement_hand/status.txt
+          exit 0
+      - name: Upload extraction reports and Godot visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extracted-right-hand-candidates-and-godot-review
+          path: |
+            extracted-hands/
+            build/replacement_hand/
           if-no-files-found: error
+      - name: Enforce Godot visual test results
+        if: always()
+        run: |
+          test -f build/replacement_hand/status.txt
+          test "$(cat build/replacement_hand/status.txt)" = "0"
