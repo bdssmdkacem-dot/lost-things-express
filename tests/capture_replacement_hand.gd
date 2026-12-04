@@ -4,6 +4,9 @@ var capture_viewport: Viewport
 var output_dir := "res://build/replacement_hand"
 var hand: Node3D
 var skeleton: Skeleton3D
+var camera: Camera3D
+var view_center := Vector3.ZERO
+var view_radius := 1.0
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -41,7 +44,7 @@ func _run() -> void:
 	light.rotation_degrees = Vector3(-32.0, -28.0, 0.0)
 	light.light_energy = 2.0
 	stage.add_child(light)
-	var camera := Camera3D.new()
+	camera = Camera3D.new()
 	camera.fov = 42.0
 	stage.add_child(camera)
 
@@ -66,11 +69,13 @@ func _run() -> void:
 		_fail("Imported mesh has empty bounds")
 		return
 	var center := bounds.get_center()
+	view_center = center
 	hand.position -= center
 	await process_frame
 	bounds = _mesh_bounds()
 	center = bounds.get_center()
 	var distance := maxf(maxf(bounds.size.x, bounds.size.y) * 2.2, bounds.size.z * 2.2)
+	view_radius = distance
 	camera.near = 0.01
 	camera.far = 100.0
 	camera.position = center + Vector3(0.0, 0.0, distance)
@@ -105,12 +110,17 @@ func _run() -> void:
 	if not await _save("yaw_000.png"):
 		return
 	for angle in [90, 180, 270]:
-		hand.rotation_degrees = Vector3(0.0, float(angle), 0.0)
+		# Orbit the camera around the fixed rig instead of rotating the imported
+		# armature root; this avoids changing skin-space transforms during inspection.
+		var radians := deg_to_rad(float(angle))
+		camera.position = view_center + Vector3(sin(radians) * view_radius, 0.0, cos(radians) * view_radius)
+		camera.look_at(view_center, Vector3.UP)
 		await process_frame
 		await RenderingServer.frame_post_draw
 		if not await _save("yaw_%03d.png" % angle):
 			return
-	hand.rotation_degrees = Vector3.ZERO
+	camera.position = view_center + Vector3(0.0, 0.0, view_radius)
+	camera.look_at(view_center, Vector3.UP)
 	await process_frame
 	await RenderingServer.frame_post_draw
 	neutral = capture_viewport.get_texture().get_image()
