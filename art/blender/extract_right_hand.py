@@ -1,0 +1,85 @@
+import bpy, bmesh, json, math, sys
+from pathlib import Path
+from mathutils import Vector
+
+def args_after_dash():
+    return sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else []
+
+args=args_after_dash()
+source=Path(args[0]); outdir=Path(args[1]); outdir.mkdir(parents=True,exist_ok=True)
+thresholds=[0.15,0.30,0.45]
+HAND_NAMES=("wrist.R","finger1-1.R","finger1-2.R","finger1-3.R","metacarpal1.R",
+"finger2-1.R","finger2-2.R","finger2-3.R","metacarpal2.R",
+"finger3-1.R","finger3-2.R","finger3-3.R","metacarpal3.R",
+"finger4-1.R","finger4-2.R","finger4-3.R","metacarpal4.R",
+"finger5-1.R","finger5-2.R","finger5-3.R")
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=str(source))
+armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
+if len(armatures)!=1: raise RuntimeError(f"Expected one armature, found {len(armatures)}")
+arm=armatures[0]
+available={b.name for b in arm.data.bones}
+missing=[n for n in HAND_NAMES if n not in available]
+if missing: raise RuntimeError("Missing right-hand bones: "+", ".join(missing))
+meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
+if not meshes: raise RuntimeError("No source mesh objects")
+report={"source":source.name,"armature":arm.name,"thresholds":{},"bone_names":HAND_NAMES,"mesh_objects":[]}
+for threshold in thresholds:
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in list(bpy.context.scene.objects):
+        if o.type=="MESH": bpy.data.objects.remove(o,do_unlink=True)
+    # Reimport cleanly for every threshold so geometry selection is independent.
+    if threshold != thresholds[0]:
+        bpy.ops.import_scene.gltf(filepath=str(source))
+        armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
+        arm=armatures[0]
+    meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
+    variant_objects=[]
+    variant_stats=[]
+    for src in meshes:
+        group_indices={g.index for g in src.vertex_groups if g.name in HAND_NAMES}
+        if not group_indices: continue
+        bm=bmesh.new(); bm.from_mesh(src.data)
+        bm.verts.ensure_lookup_table(); bm.faces.ensure_lookup_table()
+        def hand_weight(v):
+            total=0.0
+            for membership in v.groups:
+                if membership.group in group_indices: total += membership.weight
+            return total
+        keep=[]
+        for face in bm.faces:
+            weights=[hand_weight(v) for v in face.verts]
+            # Retain surface only when the face is genuinely influenced by the
+            # right hand; threshold variants expose the cut/coverage trade-off.
+            if sum(weights)/len(weights) >= threshold and sum(1 for w in weights if w>=threshold*0.5)>=2:
+                keep.append(face)
+        removed=[f for f in bm.faces if f not in set(keep)]
+        if removed: bmesh.ops.delete(bm,geom=removed,context="FACES")
+        loose=[v for v in bm.verts if not v.link_faces]
+        if loose: bmesh.ops.delete(bm,geom=loose,context="VERTS")
+        bm.to_mesh(src.data); bm.free(); src.data.update()
+        verts=len(src.data.vertices); faces=len(src.data.polygons)
+        if verts < 100 or faces < 100:
+            bpy.data.objects.remove(src,do_unlink=True)
+            continue
+        # Keep the source skinning groups and armature modifier; discard unrelated
+        # non-hand modifiers to avoid changing the imported deformation stack.
+        for mod in list(src.modifiers):
+            if mod.type!="ARMATURE": src.modifiers.remove(mod)
+        src.name="RightHand_"+src.name
+        variant_objects.append(src)
+        variant_stats.append({"object":src.name,"vertices":verts,"faces":faces,"materials":len(src.data.materials)})
+    if not variant_objects: raise RuntimeError(f"No hand geometry extracted at threshold {threshold}")
+    # Retain only one armature and all its joints for now. The export is isolated
+    # geometrically; bone pruning is deferred until the imported result is proven.
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True); bpy.context.view_layer.objects.active=arm
+    for obj in variant_objects: obj.select_set(True)
+    name=f"{source.stem}-right-hand-w{int(threshold*100):02d}.glb"
+    target=outdir/name
+    bpy.ops.export_scene.gltf(filepath=str(target),export_format="GLB",use_selection=True,
+        export_skins=True,export_animations=False,export_apply=False)
+    report["thresholds"][str(threshold)]={"file":name,"objects":variant_stats}
+    print(f"HAND_EXTRACT_VARIANT: threshold={threshold} file={name} objects={variant_stats}")
+Path(outdir/"extraction-report.json").write_text(json.dumps(report,indent=2))
+print("HAND_EXTRACTION_COMPLETE")
