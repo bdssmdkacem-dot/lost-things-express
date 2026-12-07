@@ -70,8 +70,46 @@ for threshold in thresholds:
         bm_check=bmesh.new()
         bm_check.from_mesh(src.data)
         boundary_edges=sum(1 for edge in bm_check.edges if len(edge.link_faces)==1)
+        # Diagnose connected face islands. A high island count indicates that
+        # the weight mask is fragmenting the hand, even if Godot can render it.
+        remaining=set(bm_check.faces)
+        component_sizes=[]
+        while remaining:
+            seed=remaining.pop()
+            stack=[seed]
+            size=0
+            while stack:
+                face=stack.pop()
+                size+=1
+                for edge in face.edges:
+                    for linked in edge.link_faces:
+                        if linked in remaining:
+                            remaining.remove(linked)
+                            stack.append(linked)
+            component_sizes.append(size)
+        component_sizes.sort(reverse=True)
         bm_check.free()
-        variant_stats.append({"object":src.name,"vertices":verts,"faces":faces,"boundary_edges":boundary_edges,"materials":len(src.data.materials)})
+        wrist=arm.data.bones["wrist.R"]
+        wrist_info={
+            "head_local":[round(v,6) for v in wrist.head_local],
+            "tail_local":[round(v,6) for v in wrist.tail_local],
+            "vector_local":[round(v,6) for v in (wrist.tail_local-wrist.head_local)],
+        }
+        bone_weight_coverage={}
+        for bone_name in HAND_NAMES:
+            group=src.vertex_groups.get(bone_name)
+            if group is None: continue
+            idx=group.index
+            weighted=sum(1 for vertex in src.data.vertices if any(m.group==idx and m.weight>0.05 for m in vertex.groups))
+            bone_weight_coverage[bone_name]=weighted
+        variant_stats.append({
+            "object":src.name,"vertices":verts,"faces":faces,
+            "boundary_edges":boundary_edges,"materials":len(src.data.materials),
+            "connected_face_components":len(component_sizes),
+            "largest_component_faces":component_sizes[:10],
+            "wrist_bone":wrist_info,
+            "bone_weight_coverage":bone_weight_coverage
+        })
     if not variant_objects: raise RuntimeError(f"No hand geometry extracted at threshold {threshold}")
     # Retain only one armature and all its joints for now. The export is isolated
     # geometrically; bone pruning is deferred until the imported result is proven.
