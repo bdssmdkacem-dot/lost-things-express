@@ -1,4 +1,4 @@
-import bpy, bmesh, json, math, sys
+import bpy, bmesh, json, sys
 from pathlib import Path
 from mathutils import Vector
 
@@ -6,144 +6,202 @@ def args_after_dash():
     return sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else []
 
 args=args_after_dash()
+if len(args) != 2:
+    raise RuntimeError("Usage: source.glb output_directory")
 source=Path(args[0]); outdir=Path(args[1]); outdir.mkdir(parents=True,exist_ok=True)
-thresholds=[0.15,0.30,0.45]
-HAND_NAMES=("wrist.R","finger1-1.R","finger1-2.R","finger1-3.R","metacarpal1.R",
-"finger2-1.R","finger2-2.R","finger2-3.R","metacarpal2.R",
-"finger3-1.R","finger3-2.R","finger3-3.R","metacarpal3.R",
-"finger4-1.R","finger4-2.R","finger4-3.R","metacarpal4.R",
-"finger5-1.R","finger5-2.R","finger5-3.R")
-report={"source":source.name,"thresholds":{},"bone_names":HAND_NAMES,"mesh_objects":[]}
-for threshold in thresholds:
-    # Reimport into a clean scene for every threshold so each candidate has
-    # exactly one source armature and no stale mesh/armature references.
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.ops.import_scene.gltf(filepath=str(source))
-    armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
-    if len(armatures)!=1: raise RuntimeError(f"Expected one armature, found {len(armatures)}")
-    arm=armatures[0]
-    available={b.name for b in arm.data.bones}
-    missing=[n for n in HAND_NAMES if n not in available]
-    if missing: raise RuntimeError("Missing right-hand bones: "+", ".join(missing))
-    meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
-    if not meshes: raise RuntimeError("No source mesh objects")
-    variant_objects=[]
-    variant_stats=[]
-    for src in meshes:
-        group_indices={g.index for g in src.vertex_groups if g.name in HAND_NAMES}
-        if not group_indices: continue
-        weight_map={}
-        for vertex in src.data.vertices:
-            weight_map[vertex.index]=sum(m.weight for m in vertex.groups if m.group in group_indices)
-        bm=bmesh.new(); bm.from_mesh(src.data)
-        bm.verts.ensure_lookup_table(); bm.faces.ensure_lookup_table()
-        def hand_weight(v):
-            return weight_map.get(v.index,0.0)
-        keep=[]
-        for face in bm.faces:
-            weights=[hand_weight(v) for v in face.verts]
-            # Preserve the continuous source surface around the hand-weight
-            # transition. The previous mean-weight rule discarded transition
-            # triangles one by one, creating thousands of tiny open boundaries.
-            # Keep a face when it has a meaningful hand-weighted vertex and
-            # enough aggregate influence; the wrist boundary is evaluated
-            # separately in the report instead of fragmenting the palm/fingers.
-            if max(weights, default=0.0) >= threshold and sum(weights)/len(weights) >= threshold*0.20:
-                keep.append(face)
-        keep_set=set(keep)
-        removed=[f for f in bm.faces if f not in keep_set]
-        if removed: bmesh.ops.delete(bm,geom=removed,context="FACES")
-        loose=[v for v in bm.verts if not v.link_faces]
-        if loose: bmesh.ops.delete(bm,geom=loose,context="VERTS")
-        bm.to_mesh(src.data); bm.free(); src.data.update()
-        verts=len(src.data.vertices); faces=len(src.data.polygons)
-        if verts < 100 or faces < 100:
-            bpy.data.objects.remove(src,do_unlink=True)
-            continue
-        # Keep the source skinning groups and armature modifier; discard unrelated
-        # non-hand modifiers to avoid changing the imported deformation stack.
-        for mod in list(src.modifiers):
-            if mod.type!="ARMATURE": src.modifiers.remove(mod)
-        src.name="RightHand_"+src.name
-        variant_objects.append(src)
-        # Count open boundary edges after extraction; this exposes the cut quality.
-        bm_check=bmesh.new()
-        bm_check.from_mesh(src.data)
-        boundary_edges=sum(1 for edge in bm_check.edges if len(edge.link_faces)==1)
-        # Diagnose connected face islands. A high island count indicates that
-        # the weight mask is fragmenting the hand, even if Godot can render it.
-        remaining=set(bm_check.faces)
-        component_sizes=[]
-        while remaining:
-            seed=remaining.pop()
-            stack=[seed]
-            size=0
-            while stack:
-                face=stack.pop()
-                size+=1
-                for edge in face.edges:
-                    for linked in edge.link_faces:
-                        if linked in remaining:
-                            remaining.remove(linked)
-                            stack.append(linked)
-            component_sizes.append(size)
-        component_sizes.sort(reverse=True)
-        bm_check.free()
-        wrist=arm.data.bones["wrist.R"]
-        # Report the complete wrist relationship and hand-weight centroid in
-        # mesh-local coordinates. This determines a geometric cut plane without
-        # guessing the wrist direction or relying on another weight threshold.
-        wrist_head_mesh = src.matrix_world.inverted() @ (arm.matrix_world @ wrist.head_local)
-        wrist_tail_mesh = src.matrix_world.inverted() @ (arm.matrix_world @ wrist.tail_local)
-        wrist_axis_mesh = (wrist_tail_mesh - wrist_head_mesh).normalized()
-        weighted_sum = Vector((0.0, 0.0, 0.0))
-        weight_total = 0.0
-        for vertex in src.data.vertices:
-            w = weight_map.get(vertex.index, 0.0)
-            if w > 0.0:
-                weighted_sum += vertex.co * w
-                weight_total += w
-        hand_centroid = weighted_sum / weight_total if weight_total else Vector((0.0, 0.0, 0.0))
-        wrist_info={
-            "head_local":[round(v,6) for v in wrist.head_local],
-            "tail_local":[round(v,6) for v in wrist.tail_local],
-            "vector_local":[round(v,6) for v in (wrist.tail_local-wrist.head_local)],
-            "parent_name": wrist.parent.name if wrist.parent else None,
-            "parent_head_local":[round(v,6) for v in wrist.parent.head_local] if wrist.parent else None,
-            "parent_tail_local":[round(v,6) for v in wrist.parent.tail_local] if wrist.parent else None,
-            "children":[b.name for b in arm.data.bones if b.parent == wrist],
-            "head_mesh_local":[round(v,6) for v in wrist_head_mesh],
-            "tail_mesh_local":[round(v,6) for v in wrist_tail_mesh],
-            "axis_mesh_local":[round(v,6) for v in wrist_axis_mesh],
-            "weighted_hand_centroid_mesh_local":[round(v,6) for v in hand_centroid],
-            "centroid_projection_from_head":[round(v,6) for v in ((hand_centroid-wrist_head_mesh).dot(wrist_axis_mesh),)],
-        }
-        bone_weight_coverage={}
-        for bone_name in HAND_NAMES:
-            group=src.vertex_groups.get(bone_name)
-            if group is None: continue
-            idx=group.index
-            weighted=sum(1 for vertex in src.data.vertices if any(m.group==idx and m.weight>0.05 for m in vertex.groups))
-            bone_weight_coverage[bone_name]=weighted
-        variant_stats.append({
-            "object":src.name,"vertices":verts,"faces":faces,
-            "boundary_edges":boundary_edges,"materials":len(src.data.materials),
-            "connected_face_components":len(component_sizes),
-            "largest_component_faces":component_sizes[:10],
-            "wrist_bone":wrist_info,
-            "bone_weight_coverage":bone_weight_coverage
-        })
-    if not variant_objects: raise RuntimeError(f"No hand geometry extracted at threshold {threshold}")
-    # Retain only one armature and all its joints for now. The export is isolated
-    # geometrically; bone pruning is deferred until the imported result is proven.
-    bpy.ops.object.select_all(action="DESELECT")
-    arm.select_set(True); bpy.context.view_layer.objects.active=arm
-    for obj in variant_objects: obj.select_set(True)
-    name=f"{source.stem}-right-hand-w{int(threshold*100):02d}.glb"
-    target=outdir/name
-    bpy.ops.export_scene.gltf(filepath=str(target),export_format="GLB",use_selection=True,
-        export_skins=True,export_animations=False,export_apply=False)
-    report["thresholds"][str(threshold)]={"file":name,"objects":variant_stats}
-    print(f"HAND_EXTRACT_VARIANT: threshold={threshold} file={name} objects={variant_stats}")
-Path(outdir/"extraction-report.json").write_text(json.dumps(report,indent=2))
-print("HAND_EXTRACTION_COMPLETE")
+
+HAND_NAMES=(
+ "wrist.R",
+ "finger1-1.R","finger1-2.R","finger1-3.R","metacarpal1.R",
+ "finger2-1.R","finger2-2.R","finger2-3.R","metacarpal2.R",
+ "finger3-1.R","finger3-2.R","finger3-3.R","metacarpal3.R",
+ "finger4-1.R","finger4-2.R","finger4-3.R","metacarpal4.R",
+ "finger5-1.R","finger5-2.R","finger5-3.R"
+)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=str(source))
+armatures=[o for o in bpy.context.scene.objects if o.type=="ARMATURE"]
+if len(armatures)!=1:
+    raise RuntimeError(f"Expected exactly one armature, found {len(armatures)}")
+arm=armatures[0]
+missing=[n for n in HAND_NAMES if n not in arm.data.bones]
+if missing:
+    raise RuntimeError("Missing required hand bones: "+", ".join(missing))
+
+meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
+if not meshes:
+    raise RuntimeError("No source mesh objects")
+
+# Select the source mesh carrying the strongest complete hand rig influence.
+ranked=[]
+for obj in meshes:
+    groups={g.name:g for g in obj.vertex_groups}
+    if not all(n in groups for n in HAND_NAMES):
+        continue
+    totals={n:0.0 for n in HAND_NAMES}
+    counts={n:0 for n in HAND_NAMES}
+    for v in obj.data.vertices:
+        for membership in v.groups:
+            group_name=next((g.name for g in obj.vertex_groups if g.index==membership.group),None)
+            if group_name in totals and membership.weight>0.05:
+                totals[group_name]+=membership.weight
+                counts[group_name]+=1
+    complete=sum(1 for n in HAND_NAMES if counts[n]>0)
+    ranked.append((complete,sum(totals.values()),obj,totals,counts))
+if not ranked:
+    raise RuntimeError("No source mesh contains all right-hand vertex groups")
+ranked.sort(key=lambda item:(item[0],item[1]),reverse=True)
+complete,total,mesh,weight_totals,weight_counts=ranked[0]
+if complete != len(HAND_NAMES):
+    raise RuntimeError(f"Hand rig coverage incomplete: {complete}/{len(HAND_NAMES)} groups")
+
+# Express the wrist joint and its axis in the actual mesh-local coordinate frame.
+wrist=arm.data.bones["wrist.R"]
+arm_world=arm.matrix_world
+mesh_world=mesh.matrix_world
+mesh_inverse=mesh_world.inverted()
+head_mesh=mesh_inverse @ (arm_world @ wrist.head_local)
+tail_mesh=mesh_inverse @ (arm_world @ wrist.tail_local)
+axis_mesh=(tail_mesh-head_mesh).normalized()
+if axis_mesh.length < 0.99:
+    raise RuntimeError("Invalid wrist axis")
+# Keep a small proximal cuff of the forearm so the cut does not remove the wrist joint.
+wrist_length=(tail_mesh-head_mesh).length
+plane_point=head_mesh-axis_mesh*max(0.004,wrist_length*0.18)
+
+# Measure the weighted hand centroid before cutting; it must lie on the retained side.
+group_indices={g.name:g.index for g in mesh.vertex_groups if g.name in HAND_NAMES}
+hand_weight_sum=0.0
+weighted_centroid=Vector((0.0,0.0,0.0))
+for v in mesh.data.vertices:
+    w=sum(m.weight for m in v.groups if m.group in set(group_indices.values()))
+    if w>0:
+        weighted_centroid += v.co*w
+        hand_weight_sum += w
+if hand_weight_sum<=0:
+    raise RuntimeError("No hand weights found on source mesh")
+weighted_centroid /= hand_weight_sum
+centroid_projection=(weighted_centroid-plane_point).dot(axis_mesh)
+if centroid_projection <= 0:
+    raise RuntimeError("Wrist cut plane orientation excludes the hand region")
+
+bm=bmesh.new()
+bm.from_mesh(mesh.data)
+bm.verts.ensure_lookup_table()
+bm.edges.ensure_lookup_table()
+bm.faces.ensure_lookup_table()
+
+# Cut the untouched source surface with one plane, then retain only its hand-side region.
+bmesh.ops.bisect_plane(
+    bm, geom=list(bm.verts)+list(bm.edges)+list(bm.faces),
+    dist=1e-6, plane_co=plane_point, plane_no=axis_mesh,
+    clear_inner=False, clear_outer=False
+)
+remove_faces=[f for f in bm.faces if (f.calc_center_median()-plane_point).dot(axis_mesh)<-1e-6]
+if remove_faces:
+    bmesh.ops.delete(bm,geom=remove_faces,context="FACES")
+loose_edges=[e for e in bm.edges if not e.link_faces]
+if loose_edges:
+    bmesh.ops.delete(bm,geom=loose_edges,context="EDGES")
+loose_verts=[v for v in bm.verts if not v.link_edges]
+if loose_verts:
+    bmesh.ops.delete(bm,geom=loose_verts,context="VERTS")
+
+# Close every resulting boundary loop as actual mesh faces; no hidden cap object/material.
+boundary=[e for e in bm.edges if e.is_boundary]
+if not boundary:
+    raise RuntimeError("Expected a wrist cut boundary, but none was generated")
+bmesh.ops.holes_fill(bm,edges=boundary,sides=0)
+bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces))
+bm.verts.ensure_lookup_table()
+bm.edges.ensure_lookup_table()
+bm.faces.ensure_lookup_table()
+
+# Reject any result with open edges or disconnected surface islands.
+open_edges=sum(1 for e in bm.edges if e.is_boundary)
+remaining=set(bm.faces)
+components=[]
+while remaining:
+    seed=remaining.pop()
+    stack=[seed]
+    count=0
+    while stack:
+        face=stack.pop(); count+=1
+        for edge in face.edges:
+            for linked in edge.link_faces:
+                if linked in remaining:
+                    remaining.remove(linked); stack.append(linked)
+    components.append(count)
+components.sort(reverse=True)
+if open_edges != 0:
+    raise RuntimeError(f"New hand surface still has {open_edges} open boundary edges")
+if len(components) != 1:
+    raise RuntimeError(f"New hand surface is disconnected: {len(components)} face components")
+
+bm.to_mesh(mesh.data)
+bm.free()
+mesh.data.update()
+
+# Verify all five finger chains remain weighted after the geometric cut.
+finger_chains={
+ "thumb":["finger1-1.R","finger1-2.R","finger1-3.R","metacarpal1.R"],
+ "index":["finger2-1.R","finger2-2.R","finger2-3.R","metacarpal2.R"],
+ "middle":["finger3-1.R","finger3-2.R","finger3-3.R","metacarpal3.R"],
+ "ring":["finger4-1.R","finger4-2.R","finger4-3.R","metacarpal4.R"],
+ "little":["finger5-1.R","finger5-2.R","finger5-3.R"]
+}
+coverage={}
+for chain,names in finger_chains.items():
+    chain_counts={}
+    for name in names:
+        group=mesh.vertex_groups.get(name)
+        if group is None:
+            chain_counts[name]=0
+        else:
+            chain_counts[name]=sum(
+                1 for v in mesh.data.vertices
+                if any(m.group==group.index and m.weight>0.05 for m in v.groups)
+            )
+    coverage[chain]=chain_counts
+    if not any(chain_counts.values()):
+        raise RuntimeError(f"No retained skin weights for {chain}")
+
+# Preserve the source armature, complete skinning groups and source material assignments.
+for modifier in list(mesh.modifiers):
+    if modifier.type!="ARMATURE":
+        mesh.modifiers.remove(modifier)
+mesh.name="RightHand_ConnectedSource"
+for obj in list(bpy.context.scene.objects):
+    if obj not in (arm,mesh):
+        bpy.data.objects.remove(obj,do_unlink=True)
+bpy.ops.object.select_all(action="DESELECT")
+arm.select_set(True); mesh.select_set(True)
+bpy.context.view_layer.objects.active=arm
+
+target=outdir/(source.stem+"-right-hand-connected.glb")
+bpy.ops.export_scene.gltf(
+    filepath=str(target),export_format="GLB",use_selection=True,
+    export_skins=True,export_animations=False,export_apply=False
+)
+report={
+ "source":source.name,"output":target.name,
+ "method":"source_surface_wrist_plane_bisect_and_real_boundary_fill",
+ "mesh":mesh.name,"vertices":len(mesh.data.vertices),"faces":len(mesh.data.polygons),
+ "open_boundary_edges":open_edges,"connected_face_components":len(components),
+ "component_face_counts":components[:10],
+ "wrist":{
+  "parent":wrist.parent.name if wrist.parent else None,
+  "head_mesh_local":[round(x,6) for x in head_mesh],
+  "tail_mesh_local":[round(x,6) for x in tail_mesh],
+  "axis_mesh_local":[round(x,6) for x in axis_mesh],
+  "cut_plane_point_mesh_local":[round(x,6) for x in plane_point],
+  "hand_centroid_mesh_local":[round(x,6) for x in weighted_centroid],
+  "centroid_projection_from_cut":[round(centroid_projection,6)]
+ },
+ "finger_weight_coverage":coverage,
+ "materials":[m.name if m else None for m in mesh.data.materials]
+}
+(outdir/"connected-hand-report.json").write_text(json.dumps(report,indent=2))
+print("CONNECTED_SOURCE_HAND_REPORT",json.dumps(report))
+print("CONNECTED_SOURCE_HAND_EXPORT_PASS")
