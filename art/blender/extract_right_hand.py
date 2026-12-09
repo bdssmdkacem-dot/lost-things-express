@@ -90,10 +90,33 @@ for threshold in thresholds:
         component_sizes.sort(reverse=True)
         bm_check.free()
         wrist=arm.data.bones["wrist.R"]
+        # Report the complete wrist relationship and hand-weight centroid in
+        # mesh-local coordinates. This determines a geometric cut plane without
+        # guessing the wrist direction or relying on another weight threshold.
+        wrist_head_mesh = src.matrix_world.inverted() @ (arm.matrix_world @ wrist.head_local)
+        wrist_tail_mesh = src.matrix_world.inverted() @ (arm.matrix_world @ wrist.tail_local)
+        wrist_axis_mesh = (wrist_tail_mesh - wrist_head_mesh).normalized()
+        weighted_sum = Vector((0.0, 0.0, 0.0))
+        weight_total = 0.0
+        for vertex in src.data.vertices:
+            w = weight_map.get(vertex.index, 0.0)
+            if w > 0.0:
+                weighted_sum += vertex.co * w
+                weight_total += w
+        hand_centroid = weighted_sum / weight_total if weight_total else Vector((0.0, 0.0, 0.0))
         wrist_info={
             "head_local":[round(v,6) for v in wrist.head_local],
             "tail_local":[round(v,6) for v in wrist.tail_local],
             "vector_local":[round(v,6) for v in (wrist.tail_local-wrist.head_local)],
+            "parent_name": wrist.parent.name if wrist.parent else None,
+            "parent_head_local":[round(v,6) for v in wrist.parent.head_local] if wrist.parent else None,
+            "parent_tail_local":[round(v,6) for v in wrist.parent.tail_local] if wrist.parent else None,
+            "children":[b.name for b in arm.data.bones if b.parent == wrist],
+            "head_mesh_local":[round(v,6) for v in wrist_head_mesh],
+            "tail_mesh_local":[round(v,6) for v in wrist_tail_mesh],
+            "axis_mesh_local":[round(v,6) for v in wrist_axis_mesh],
+            "weighted_hand_centroid_mesh_local":[round(v,6) for v in hand_centroid],
+            "centroid_projection_from_head":[round(v,6) for v in ((hand_centroid-wrist_head_mesh).dot(wrist_axis_mesh),)],
         }
         bone_weight_coverage={}
         for bone_name in HAND_NAMES:
