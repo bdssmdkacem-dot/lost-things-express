@@ -1,0 +1,81 @@
+name: Inspect Replacement Hand Sources
+
+on:
+  push:
+    paths:
+      - ".github/workflows/inspect-replacement-hand-sources.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-sources:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download independent CC0 rigged source candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p replacement-sources
+          curl --fail --location --retry 4 --retry-delay 2 \
+            "https://www.innerscene.com/api/library/female-base-mesh-3d-person-rigged-a-pose-dba97ed5/download" \
+            --output replacement-sources/base-female.glb
+          curl --fail --location --retry 4 --retry-delay 2 \
+            "https://www.innerscene.com/api/library/male-base-mesh-3d-person-rigged-a-pose-380e6d89/download" \
+            --output replacement-sources/base-male.glb
+      - name: Inspect GLB hierarchy, skins and hand weights
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, struct
+          from pathlib import Path
+
+          def inspect(path):
+              data = path.read_bytes()
+              if len(data) < 20 or data[:4] != b"glTF":
+                  raise SystemExit(f"{path}: invalid GLB header")
+              version, total = struct.unpack_from("<II", data, 4)
+              if version != 2 or total != len(data):
+                  raise SystemExit(f"{path}: invalid GLB v2 length")
+              offset = 12
+              doc = None
+              while offset + 8 <= len(data):
+                  length, kind = struct.unpack_from("<II", data, offset)
+                  chunk = data[offset + 8:offset + 8 + length]
+                  if kind == 0x4E4F534A:
+                      doc = json.loads(chunk.decode("utf-8").rstrip("\\x00 "))
+                      break
+                  offset += 8 + length
+              if not doc:
+                  raise SystemExit(f"{path}: missing JSON chunk")
+              nodes = doc.get("nodes", [])
+              skins = doc.get("skins", [])
+              meshes = doc.get("meshes", [])
+              lines = [f"FILE {path.name} bytes={len(data)} nodes={len(nodes)} meshes={len(meshes)} skins={len(skins)}"]
+              for si, skin in enumerate(skins):
+                  joints = skin.get("joints", [])
+                  names = [nodes[j].get("name", f"node_{j}") for j in joints]
+                  lines.append(f"SKIN {si} joints={len(joints)} skeleton={nodes[skin['skeleton']].get('name') if 'skeleton' in skin else '<unset>'}")
+                  lines.append("JOINT_NAMES " + ", ".join(names))
+                  hand = [n for n in names if any(k in n.lower() for k in ("hand", "thumb", "index", "middle", "ring", "pinky", "little", "wrist"))]
+                  lines.append("HAND_JOINTS " + ", ".join(hand))
+              for ni, node in enumerate(nodes):
+                  if "mesh" in node:
+                      mesh = meshes[node["mesh"]]
+                      lines.append(f"MESH_NODE node={node.get('name', ni)} mesh={mesh.get('name', node['mesh'])} skin={node.get('skin', '<none>')} primitives={len(mesh.get('primitives', []))}")
+                      for pi, prim in enumerate(mesh.get("primitives", [])):
+                          attrs = prim.get("attributes", {})
+                          lines.append(f"  PRIMITIVE {pi} attrs={','.join(attrs.keys())} joints0={attrs.get('JOINTS_0', '<none>')} weights0={attrs.get('WEIGHTS_0', '<none>')}")
+              return "\\n".join(lines)
+          reports = [inspect(p) for p in sorted(Path("replacement-sources").glob("*.glb"))]
+          Path("replacement-sources/source-inspection.txt").write_text("\\n\\n".join(reports) + "\\n")
+          print("\\n\\n".join(reports))
+          PY
+      - name: Upload replacement source candidates for visual and rig review
+        uses: actions/upload-artifact@v4
+        with:
+          name: replacement-hand-source-candidates
+          path: replacement-sources/
+          if-no-files-found: error

@@ -1,0 +1,109 @@
+name: Extract Replacement Right Hand
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "art/blender/extract_right_hand.py"
+      - "tests/capture_replacement_hand.gd"
+      - ".github/workflows/extract-replacement-right-hand.yml"
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y blender
+          # Install NumPy from Ubuntu's package repository so it matches the
+          # system Python ABI used by the distro Blender build.
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y python3-numpy
+          blender --background --python-expr "import bpy,numpy; print('BLENDER_READY', bpy.app.version_string, 'NUMPY_READY', numpy.__version__)"
+      - name: Download independent CC0 rigged source meshes
+        run: |
+          set -euo pipefail
+          mkdir -p replacement-sources extracted-hands
+          curl --fail --location --retry 4 --retry-delay 2 "https://www.innerscene.com/api/library/male-base-mesh-3d-person-rigged-a-pose-380e6d89/download" -o replacement-sources/base-male.glb
+          curl --fail --location --retry 4 --retry-delay 2 "https://www.innerscene.com/api/library/female-base-mesh-3d-person-rigged-a-pose-dba97ed5/download" -o replacement-sources/base-female.glb
+      - name: Rebuild one connected hand directly from each untouched source
+        run: |
+          set -euo pipefail
+          blender --background --python art/blender/extract_right_hand.py -- replacement-sources/base-male.glb extracted-hands/male
+          blender --background --python art/blender/extract_right_hand.py -- replacement-sources/base-female.glb extracted-hands/female
+          find extracted-hands -type f -maxdepth 3 -printf '%p %s bytes\n'
+      - name: Enforce source-surface topology and report gates
+        run: |
+          python3 - <<'PY'
+          import json, struct
+          from pathlib import Path
+          files=list(Path("extracted-hands").rglob("*.glb"))
+          reports=list(Path("extracted-hands").rglob("connected-hand-report.json"))
+          if len(files)!=2 or len(reports)!=2:
+              raise SystemExit(f"Expected two rebuilt source hands and reports; got {len(files)} GLBs, {len(reports)} reports")
+          for path in files:
+              data=path.read_bytes()
+              if data[:4]!=b"glTF" or struct.unpack_from("<I",data,4)[0]!=2 or struct.unpack_from("<I",data,8)[0]!=len(data):
+                  raise SystemExit(f"Invalid GLB container: {path}")
+          for path in reports:
+              report=json.loads(path.read_text())
+              if report["open_boundary_edges"]!=0 or report["connected_face_components"]!=1:
+                  raise SystemExit(f"Topology gate failed: {path}")
+              if len(report["finger_weight_coverage"])!=5:
+                  raise SystemExit(f"Missing finger coverage: {path}")
+              for chain,coverage in report["finger_weight_coverage"].items():
+                  if not any(coverage.values()):
+                      raise SystemExit(f"Missing {chain} weights: {path}")
+          print("CONNECTED_SOURCE_HAND_TOPOLOGY_PASS")
+          PY
+      - name: Install Godot 4.3 and software renderer
+        uses: chickensoft-games/setup-godot@v1
+        with:
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: false
+      - name: Install virtual display dependencies
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y xvfb libgl1-mesa-dri libegl1
+      - name: Import and visually test rebuilt source hands in Godot 4.3
+        shell: bash
+        run: |
+          set +e
+          mkdir -p assets/models/replacement-candidates build/replacement_hand
+          cp extracted-hands/*/*.glb assets/models/replacement-candidates/
+          godot --headless --editor --path . --quit --verbose > build/replacement_hand/import.log 2>&1
+          import_status=$?
+          failed=0
+          if [ "$import_status" -ne 0 ]; then
+            echo "GODOT_IMPORT_FAILED status=$import_status"
+            failed=1
+          fi
+          for asset in assets/models/replacement-candidates/*.glb; do
+            name="$(basename "$asset" .glb)"
+            out="res://build/replacement_hand/$name"
+            mkdir -p "build/replacement_hand/$name"
+            xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 godot --path . --script tests/capture_replacement_hand.gd -- "res://$asset" "$out" > "build/replacement_hand/$name/run.log" 2>&1
+            status=$?
+            cat "build/replacement_hand/$name/run.log"
+            if [ "$status" -ne 0 ]; then
+              echo "GODOT_CANDIDATE_FAILED $name status=$status"
+              failed=1
+            fi
+          done
+          echo "$failed" > build/replacement_hand/status.txt
+          exit 0
+      - name: Upload rebuilt mesh reports and Godot visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: connected-source-hand-and-godot-review
+          path: |
+            extracted-hands/
+            build/replacement_hand/
+          if-no-files-found: warn
+      - name: Enforce Godot import and deformation test results
+        if: always()
+        run: |
+          test -f build/replacement_hand/status.txt
+          test "$(cat build/replacement_hand/status.txt)" = "0"
