@@ -18,12 +18,9 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y blender
-          # The Debian Blender package uses its own Python runtime. Install NumPy
-          # into that exact interpreter; the glTF importer imports it internally.
-          blender --background --python-expr "import sys,pathlib; pathlib.Path('/tmp/blender-python-path').write_text(sys.executable)"
-          BLENDER_PYTHON="$(cat /tmp/blender-python-path)"
-          "$BLENDER_PYTHON" -m ensurepip --upgrade
-          "$BLENDER_PYTHON" -m pip install --disable-pip-version-check "numpy<3"
+          # Install NumPy from Ubuntu's package repository so it matches the
+          # system Python ABI used by the distro Blender build.
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y python3-numpy
           blender --background --python-expr "import bpy,numpy; print('BLENDER_READY', bpy.app.version_string, 'NUMPY_READY', numpy.__version__)"
       - name: Download independent CC0 rigged source meshes
         run: |
